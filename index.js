@@ -28,7 +28,6 @@ function generarCodigo() {
 // RUTAS HTTP
 // ═══════════════════════════════════════
 
-// Verificar que el servidor funciona
 app.get('/', (req, res) => {
   res.json({ 
     status: '🏠 Servidor La Casa de los Chandosos activo',
@@ -42,14 +41,14 @@ app.get('/', (req, res) => {
 io.on('connection', (socket) => {
   console.log(`✅ Conectado: ${socket.id}`);
 
-  // ── CREAR SALA (el anfitrión desde PC) ──
+  // ── CREAR SALA ──
   socket.on('crear_sala', (data) => {
     const codigo = generarCodigo();
     salas[codigo] = {
       codigo,
       anfitrion: socket.id,
       jugadores: [],
-      estado: 'esperando', // esperando | jugando | nominacion | votacion
+      estado: 'esperando',
       ronda: 1,
       eliminados: [],
       nominados: [],
@@ -60,7 +59,18 @@ io.on('connection', (socket) => {
     console.log(`🏠 Sala creada: ${codigo}`);
   });
 
-  // ── UNIRSE A SALA (jugadores desde celular) ──
+  // ── PEDIR PERSONAJES OCUPADOS (antes de escoger personaje) ──
+  socket.on('pedir_personajes', ({ codigo }) => {
+    const sala = salas[codigo];
+    if (!sala) {
+      socket.emit('error_sala', { mensaje: 'Sala no encontrada' });
+      return;
+    }
+    const ids = sala.jugadores.map(j => j.avatarId).filter(id => id !== undefined && id !== null);
+    socket.emit('personajes_ocupados', { ids });
+  });
+
+  // ── UNIRSE A SALA ──
   socket.on('unirse_sala', (data) => {
     const { codigo, nombre, equipo, avatarId } = data;
     const sala = salas[codigo];
@@ -80,6 +90,13 @@ io.on('connection', (socket) => {
       return;
     }
 
+    // Verificar que el personaje no esté tomado
+    const personajeTomado = sala.jugadores.some(j => j.avatarId === avatarId);
+    if (personajeTomado) {
+      socket.emit('error_sala', { mensaje: 'Ese personaje ya fue elegido por otro jugador' });
+      return;
+    }
+
     const jugador = {
       id: socket.id,
       nombre,
@@ -95,13 +112,14 @@ io.on('connection', (socket) => {
     socket.data.codigo = codigo;
     socket.data.jugadorId = socket.id;
 
-    // Confirmar al jugador
     socket.emit('unido_sala', { jugador, sala });
-
-    // Notificar a todos en la sala
     io.to(codigo).emit('jugador_unido', { jugadores: sala.jugadores });
 
-    console.log(`👤 ${nombre} se unió a sala ${codigo} (Equipo ${equipo === 0 ? 'Calma' : 'Tormenta'})`);
+    // Notificar personajes ocupados actualizados a toda la sala
+    const idsOcupados = sala.jugadores.map(j => j.avatarId);
+    io.to(codigo).emit('personajes_ocupados', { ids: idsOcupados });
+
+    console.log(`👤 ${nombre} se unió a sala ${codigo} (Equipo ${equipo === 0 ? 'Calma' : 'Tormenta'}) — Personaje ${avatarId}`);
   });
 
   // ── MOVER JUGADOR ──
@@ -116,10 +134,8 @@ io.on('connection', (socket) => {
     jugador.x = x;
     jugador.y = y;
 
-    // Enviar posición a todos menos al que se movió
     socket.to(codigo).emit('jugador_movido', { id: socket.id, x, y });
 
-    // Detectar si hay jugadores de ambos equipos en la sala de batalla
     const bz = { x: 295, y: 410, w: 310, h: 160 };
     const enBatalla = sala.jugadores.filter(j =>
       !j.eliminado &&
@@ -134,7 +150,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  // ── INICIAR JUEGO (anfitrión) ──
+  // ── INICIAR JUEGO ──
   socket.on('iniciar_juego', (data) => {
     const { codigo } = data;
     const sala = salas[codigo];
@@ -179,7 +195,6 @@ io.on('connection', (socket) => {
       sala.nominados.push(nominadoId);
     }
 
-    // Cuando hay 2 nominados (uno por equipo), abrir votación
     if (sala.nominados.length >= 2) {
       sala.estado = 'votacion';
       const nominadosInfo = sala.nominados.map(id =>
@@ -198,7 +213,6 @@ io.on('connection', (socket) => {
     const sala = salas[codigo];
     if (!sala || sala.estado !== 'votacion') return;
 
-    // Cada socket solo vota una vez
     if (sala.votos[socket.id]) return;
     sala.votos[socket.id] = votadoId;
 
@@ -208,20 +222,18 @@ io.on('connection', (socket) => {
     console.log(`🗳️ Voto en sala ${codigo}: ${totalVotos} votos`);
   });
 
-  // ── CERRAR VOTACIÓN (anfitrión decide cuándo termina) ──
+  // ── CERRAR VOTACIÓN ──
   socket.on('cerrar_votacion', (data) => {
     const { codigo } = data;
     const sala = salas[codigo];
     if (!sala || sala.anfitrion !== socket.id) return;
 
-    // Contar votos
     const conteo = {};
     sala.nominados.forEach(id => conteo[id] = 0);
     Object.values(sala.votos).forEach(votadoId => {
       if (conteo[votadoId] !== undefined) conteo[votadoId]++;
     });
 
-    // Encontrar el más votado
     const eliminadoId = Object.entries(conteo)
       .sort((a, b) => b[1] - a[1])[0][0];
 
@@ -232,7 +244,6 @@ io.on('connection', (socket) => {
     sala.estado = 'jugando';
     sala.ronda++;
 
-    // Verificar ganador
     const calmaVivos = sala.jugadores.filter(j => j.equipo === 0 && !j.eliminado);
     const tormentaVivos = sala.jugadores.filter(j => j.equipo === 1 && !j.eliminado);
 
@@ -260,8 +271,11 @@ io.on('connection', (socket) => {
     sala.jugadores = sala.jugadores.filter(j => j.id !== socket.id);
     io.to(codigo).emit('jugador_salio', { id: socket.id, jugadores: sala.jugadores });
 
-    // Si no quedan jugadores, eliminar sala
-    if (sala.jugadores.length === 0 && sala.anfitrion !== socket.id) {
+    // Actualizar personajes disponibles
+    const idsOcupados = sala.jugadores.map(j => j.avatarId);
+    io.to(codigo).emit('personajes_ocupados', { ids: idsOcupados });
+
+    if (sala.jugadores.length === 0) {
       delete salas[codigo];
       console.log(`🗑️ Sala ${codigo} eliminada`);
     }
