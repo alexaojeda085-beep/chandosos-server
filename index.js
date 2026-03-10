@@ -165,6 +165,70 @@ io.on('connection', (socket) => {
     console.log(`🎮 Juego iniciado en sala ${codigo}`);
   });
 
+  // ── NOMINACIÓN: voto por turno ──
+  socket.on('voto_nominacion', (data) => {
+    const { codigo, votoDos, votoUno } = data;
+    const sala = salas[codigo];
+    if (!sala) return;
+
+    if (!sala.puntosNominacion) sala.puntosNominacion = {};
+    sala.puntosNominacion[votoDos] = (sala.puntosNominacion[votoDos] || 0) + 2;
+    sala.puntosNominacion[votoUno] = (sala.puntosNominacion[votoUno] || 0) + 1;
+    sala.turnoNominacion = (sala.turnoNominacion || 0) + 1;
+
+    const siguienteTurno = sala.turnoNominacion;
+    io.to(codigo).emit('voto_nominacion_recibido', {
+      puntos: sala.puntosNominacion,
+      siguienteTurno
+    });
+    console.log(`🗳️ Voto nominación sala ${codigo}: turno ${siguienteTurno}`);
+  });
+
+  // ── VOTO PÚBLICO (1 hora) ──
+  socket.on('voto_publico', (data) => {
+    const { codigo, votadoId } = data;
+    const sala = salas[codigo];
+    if (!sala) return;
+
+    if (!sala.votosPublicos) sala.votosPublicos = {};
+    if (sala.votosPublicos[socket.id]) return; // Ya votó
+    sala.votosPublicos[socket.id] = votadoId;
+
+    const conteo = {};
+    Object.values(sala.votosPublicos).forEach(id => {
+      conteo[id] = (conteo[id] || 0) + 1;
+    });
+
+    io.to(codigo).emit('votacion_publica_resultado', { conteo });
+    console.log(`📊 Voto público sala ${codigo}:`, conteo);
+  });
+
+  // ── CERRAR VOTACIÓN (anfitrión o timer) ──
+  socket.on('cerrar_votacion_publica', (data) => {
+    const { codigo } = data;
+    const sala = salas[codigo];
+    if (!sala) return;
+
+    const conteo = {};
+    Object.values(sala.votosPublicos || {}).forEach(id => {
+      conteo[id] = (conteo[id] || 0) + 1;
+    });
+
+    const eliminadoId = Object.entries(conteo).sort((a,b) => b[1]-a[1])[0]?.[0];
+    const eliminadoJugador = sala.jugadores.find(j => j.avatarId == eliminadoId);
+    if (eliminadoJugador) eliminadoJugador.eliminado = true;
+
+    io.to(codigo).emit('eliminacion_resultado', {
+      eliminadoId,
+      eliminadoNombre: eliminadoJugador?.nombre,
+      conteo,
+      jugadores: sala.jugadores
+    });
+    sala.votosPublicos = {};
+    sala.puntosNominacion = {};
+    sala.turnoNominacion = 0;
+  });
+
   // ── INICIAR TRIVIA ──
   socket.on('iniciar_trivia', (data) => {
     const { codigo } = data;
