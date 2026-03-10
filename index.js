@@ -63,11 +63,15 @@ io.on('connection', (socket) => {
   socket.on('pedir_personajes', ({ codigo }) => {
     const sala = salas[codigo];
     if (!sala) {
-      socket.emit('error_sala', { mensaje: 'Sala no encontrada' });
+      socket.emit('error_sala', { mensaje: '❌ Sala no encontrada. Verifica el código.' });
       return;
     }
+    // El invitado hace join temporal para recibir updates en tiempo real
+    socket.join(codigo);
+    socket.data.codigoPendiente = codigo;
     const ids = sala.jugadores.map(j => j.avatarId).filter(id => id !== undefined && id !== null);
     socket.emit('personajes_ocupados', { ids });
+    console.log(`🔍 Personajes pedidos para sala ${codigo}: [${ids}]`);
   });
 
   // ── UNIRSE A SALA ──
